@@ -267,6 +267,20 @@ const SPECIAL_REACT_KEYS = new Set(["Escape", "Enter", "Backspace", "Space"]);
 const SLEEP_TIMEOUT_MS = 60_000;
 const MOUSE_RELEASE_MS = 1_500;
 
+// Pose de mirada con la que se pinta el SVG antes de que el seguimiento escriba
+// sus transformaciones. No necesita estado: nadie la modifica por render.
+const INITIAL_GAZE = {
+  headRot: 0,
+  headX: 0,
+  headY: 0,
+  irisX: 0,
+  irisY: 0,
+  leftPupilX: 0,
+  rightPupilX: 0,
+  pupilY: 0,
+  pupilScale: 1,
+};
+
 export function CatDeskScene({
   normMouseRef,
   lastKeyCode,
@@ -330,17 +344,7 @@ export function CatDeskScene({
 
   const [leftPawPos, setLeftPawPos] = useState<{ x: number; y: number }>({ x: -44, y: 92 });
   const [rightPawPos, setRightPawPos] = useState<{ x: number; y: number }>({ x: 28, y: 92 });
-  const [gazeOffset, setGazeOffset] = useState({
-    headRot: 0,
-    headX: 0,
-    headY: 0,
-    irisX: 0,
-    irisY: 0,
-    leftPupilX: 0,
-    rightPupilX: 0,
-    pupilY: 0,
-    pupilScale: 1,
-  });
+  const gazeOffset = INITIAL_GAZE;
 
   const [idleState, setIdleState] = useState<IdleState>("active");
   const [groomPhase, setGroomPhase] = useState<"none" | "bow" | "lick" | "return">("none");
@@ -374,6 +378,7 @@ export function CatDeskScene({
   const lastRandomIdleRef = useRef<Exclude<IdleState, "active"> | null>(null);
   const hasMovedMouseOnce = useRef(false);
   const groomTimersRef = useRef<number[]>([]);
+  const groomMouseTsRef = useRef(0);
   const isInitialMountRef = useRef(true);
   const idleStateRef = useRef<IdleState>("active");
   idleStateRef.current = idleState;
@@ -535,15 +540,25 @@ export function CatDeskScene({
     deskAudio.playMouseClick(activeMouseBtn === "Right");
   }, [mouseClickTick, activeMouseBtn, settings.keySounds, isSleeping]);
 
-  // Si el usuario escribe o mueve el ratón en mitad del acicalamiento, cancela limpio
+  // Si el usuario escribe, hace clic o mueve el ratón en mitad del acicalamiento,
+  // se cancela limpio: los temporizadores pendientes moverían la pata igualmente.
   useEffect(() => {
-    if ((isTyping || activeMouseBtn !== null) && idleState === "groom") {
-      clearGroomTimers();
-      setTongueOut(false);
-      setGroomPhase("none");
-      setIdleState("active");
-    }
-  }, [isTyping, activeMouseBtn, idleState]);
+    if (idleState !== "groom") return;
+
+    const interrupted =
+      isTyping ||
+      activeMouseBtn !== null ||
+      lastMouseTs > groomMouseTsRef.current;
+
+    if (!interrupted) return;
+
+    clearGroomTimers();
+    // El acicalado movió la pata sin actualizar su caché de reposo.
+    lastRightPawTargetRef.current = null;
+    setTongueOut(false);
+    setGroomPhase("none");
+    setIdleState("active");
+  }, [isTyping, activeMouseBtn, idleState, lastMouseTs]);
 
   // 0. Respiración suave del torso (se pausa durante estiramiento aleatorio)
   useEffect(() => {
@@ -650,7 +665,15 @@ export function CatDeskScene({
   }, [keyTick, lastKeyCode]);
 
   // 1. Seguimiento de mirada y pupilas al mover el ratón
+  // Se recrea al despertar: createAnimatable toma como origen los valores actuales
+  // del objeto de mirada, así que la cabeza parte de la pose de sueño en vez de
+  // saltar a los últimos valores rastreados antes de dormirse.
   useEffect(() => {
+    if (isSleeping) {
+      gazeAnimatableRef.current = null;
+      return;
+    }
+
     const animatable = createAnimatable(gazeAnimObj.current, {
       headRot: { duration: 150, ease: "outQuad" },
       headX: { duration: 150, ease: "outQuad" },
@@ -668,10 +691,15 @@ export function CatDeskScene({
     gazeAnimatableRef.current = animatable;
 
     return () => {
-      animatable.revert();
-      gazeAnimatableRef.current = null;
+      if (gazeAnimatableRef.current === animatable) {
+        gazeAnimatableRef.current = null;
+      }
+
+      Object.values(animatable.animations).forEach((animation) => {
+        animation.pause();
+      });
     };
-  }, []);
+  }, [isSleeping]);
 
   // 2. Seguimiento continuo del puntero y postura de cabeza al acicalarse
   useEffect(() => {
@@ -747,20 +775,23 @@ export function CatDeskScene({
 
     const catRect = upperBodyPivotRef.current?.getBoundingClientRect();
 
-    const screenWidth = window.screen.width || 1;
-    const screenHeight = window.screen.height || 1;
+    // El listener nativo entrega píxeles físicos del escritorio completo y las
+    // dimensiones de la pantalla primaria. El centro del gato se lleva a ese mismo
+    // espacio (escala de ventana incluida) antes de restar, y el recorte se aplica
+    // al delta: si el gato vive en un monitor inferior, el puntero por debajo de
+    // él sigue produciendo un desplazamiento hacia abajo.
+    const pixelRatio = window.devicePixelRatio || 1;
+    const screenWidth = (window.screen.width || 1) * pixelRatio;
+    const screenHeight = (window.screen.height || 1) * pixelRatio;
 
-    // Posición global de la ventana en coordenadas CSS.
-    const windowX = window.screenX;
-    const windowY = window.screenY;
-
-    // Centro del gato convertido a coordenadas globales.
     const catCenterX = catRect
-      ? (windowX + catRect.left + catRect.width / 2) / screenWidth
+      ? ((window.screenX + catRect.left + catRect.width / 2) * pixelRatio) /
+        screenWidth
       : 0.5;
 
     const catCenterY = catRect
-      ? (windowY + catRect.top + catRect.height / 2) / screenHeight
+      ? ((window.screenY + catRect.top + catRect.height / 2) * pixelRatio) /
+        screenHeight
       : 0.5;
 
     const dx = Math.max(
@@ -821,8 +852,13 @@ export function CatDeskScene({
     }
 
     const holdingMouse = isMouseActive || activeMouseBtn !== null;
-    const mx = (normMouse.x - 0.5) * 12;
-    const my = (normMouse.y - 0.5) * 8 + (activeMouseBtn ? 2.5 : 0);
+
+    // Las coordenadas llegan sin recortar (el gato puede estar en otro monitor);
+    // el ratón ilustrado se mantiene dentro de la pantalla primaria.
+    const pointerX = Math.min(1, Math.max(0, normMouse.x));
+    const pointerY = Math.min(1, Math.max(0, normMouse.y));
+    const mx = (pointerX - 0.5) * 12;
+    const my = (pointerY - 0.5) * 8 + (activeMouseBtn ? 2.5 : 0);
 
     if (mouseDeviceRef.current) {
       const targetX = holdingMouse ? mx : 0;
@@ -1104,6 +1140,10 @@ export function CatDeskScene({
             resetTimer = window.setTimeout(() => setIdleState("active"), 950);
           } else if (chosen === "groom") {
             clearGroomTimers();
+            // Desde aquí la pata derecha la mueve el acicalado: la caché de reposo
+            // queda inválida para que una cancelación pueda recolocarla.
+            lastRightPawTargetRef.current = null;
+            groomMouseTsRef.current = lastMouseTsRef.current;
             setGroomPhase("bow");
 
             const t1 = window.setTimeout(() => {
@@ -1475,7 +1515,7 @@ export function CatDeskScene({
                     ? -38
                     : lastKeyCode === "Enter"
                       ? 77
-                      : activeStrike.x - 6.5
+                      : activeStrike.x - 8 - 6.5
                 }
                 y={
                   isSpacePressed

@@ -169,21 +169,11 @@ export function useGlobalInput(): GlobalInputState {
         lastActivityTsRef.current = now;
 
         if (kind === "move") {
-          const nx = Math.min(
-            1,
-            Math.max(
-              0,
-              x / (screenW || window.screen.width || 1920)
-            )
-          );
-
-          const ny = Math.min(
-            1,
-            Math.max(
-              0,
-              y / (screenH || window.screen.height || 1080)
-            )
-          );
+          // Sin recortar a [0, 1]: se conservan las coordenadas del escritorio
+          // completo para que la mirada funcione con monitores secundarios.
+          // Quien necesite el valor acotado lo acota al usarlo.
+          const nx = x / (screenW || window.screen.width || 1920);
+          const ny = y / (screenH || window.screen.height || 1080);
 
           const position = { x: nx, y: ny };
 
