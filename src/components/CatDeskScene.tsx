@@ -309,6 +309,24 @@ export function CatDeskScene({
   const gazeAnimatableRef = useRef<
     ReturnType<typeof createAnimatable> | null
   >(null);
+  const lastLeftPawTargetRef = useRef<{
+    x: number;
+    y: number;
+    duration: number;
+    ease: string;
+  } | null>(null);
+
+  const lastRightPawTargetRef = useRef<{
+    x: number;
+    y: number;
+    duration: number;
+    ease: string;
+  } | null>(null);
+
+  const lastMouseTargetRef = useRef<{
+    x: number;
+    y: number;
+  } | null>(null);
 
   const [leftPawPos, setLeftPawPos] = useState<{ x: number; y: number }>({ x: -44, y: 92 });
   const [rightPawPos, setRightPawPos] = useState<{ x: number; y: number }>({ x: 28, y: 92 });
@@ -366,6 +384,58 @@ export function CatDeskScene({
   const clearGroomTimers = () => {
     groomTimersRef.current.forEach((id) => window.clearTimeout(id));
     groomTimersRef.current = [];
+  };
+
+  const animatePawTo = (
+    paw: "left" | "right",
+    x: number,
+    y: number,
+    duration: number,
+    ease: string,
+    force = false
+  ) => {
+    const targetRef =
+      paw === "left"
+        ? lastLeftPawTargetRef
+        : lastRightPawTargetRef;
+
+    const previous = targetRef.current;
+
+    if (
+      !force &&
+      previous &&
+      Math.abs(previous.x - x) < 0.25 &&
+      Math.abs(previous.y - y) < 0.25 &&
+      previous.duration === duration &&
+      previous.ease === ease
+    ) {
+      return;
+    }
+
+    targetRef.current = { x, y, duration, ease };
+
+    const animObj =
+      paw === "left"
+        ? leftPawAnimObj.current
+        : rightPawAnimObj.current;
+
+    const setPosition =
+      paw === "left"
+        ? setLeftPawPos
+        : setRightPawPos;
+
+    animate(animObj, {
+      x,
+      y,
+      duration,
+      ease,
+      onUpdate: () => {
+        setPosition({
+          x: animObj.x,
+          y: animObj.y,
+        });
+      },
+    });
   };
 
   // Suscripciones a entrada global sin provocar renders de App.
@@ -696,31 +766,25 @@ export function CatDeskScene({
   useEffect(() => {
     if (isSleeping) {
       if (mouseDeviceRef.current) {
-        animate(mouseDeviceRef.current, {
-          translateX: 0,
-          translateY: 0,
-          duration: 180,
-          ease: "outQuad",
-        });
+        const lastTarget = lastMouseTargetRef.current;
+
+        if (
+          !lastTarget ||
+          lastTarget.x !== 0 ||
+          lastTarget.y !== 0
+        ) {
+          lastMouseTargetRef.current = { x: 0, y: 0 };
+
+          animate(mouseDeviceRef.current, {
+            translateX: 0,
+            translateY: 0,
+            duration: 180,
+            ease: "outQuad",
+          });
+        }
       }
-      animate(leftPawAnimObj.current, {
-        x: -44,
-        y: 92,
-        duration: 220,
-        ease: "outQuad",
-        onUpdate: () => {
-          setLeftPawPos({ x: leftPawAnimObj.current.x, y: leftPawAnimObj.current.y });
-        },
-      });
-      animate(rightPawAnimObj.current, {
-        x: 28,
-        y: 92,
-        duration: 220,
-        ease: "outQuad",
-        onUpdate: () => {
-          setRightPawPos({ x: rightPawAnimObj.current.x, y: rightPawAnimObj.current.y });
-        },
-      });
+      animatePawTo("left", -44, 92, 220, "outQuad");
+      animatePawTo("right", 28, 92, 220, "outQuad");
       return;
     }
 
@@ -729,12 +793,28 @@ export function CatDeskScene({
     const my = (normMouse.y - 0.5) * 8 + (activeMouseBtn ? 2.5 : 0);
 
     if (mouseDeviceRef.current) {
-      animate(mouseDeviceRef.current, {
-        translateX: holdingMouse ? mx : 0,
-        translateY: holdingMouse ? my : 0,
-        duration: 150,
-        ease: "outQuad",
-      });
+      const targetX = holdingMouse ? mx : 0;
+      const targetY = holdingMouse ? my : 0;
+      const lastTarget = lastMouseTargetRef.current;
+
+      const targetChanged =
+        !lastTarget ||
+        Math.abs(lastTarget.x - targetX) > 0.5 ||
+        Math.abs(lastTarget.y - targetY) > 0.5;
+
+      if (targetChanged) {
+        lastMouseTargetRef.current = {
+          x: targetX,
+          y: targetY,
+        };
+
+        animate(mouseDeviceRef.current, {
+          translateX: targetX,
+          translateY: targetY,
+          duration: 150,
+          ease: "outQuad",
+        });
+      }
     }
 
     if (idleState === "groom") return;
@@ -771,25 +851,21 @@ export function CatDeskScene({
       }
     }
 
-    animate(leftPawAnimObj.current, {
-      x: leftTargetX,
-      y: leftTargetY,
-      duration: isTyping && !holdingMouse ? 105 : 190,
-      ease: isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad",
-      onUpdate: () => {
-        setLeftPawPos({ x: leftPawAnimObj.current.x, y: leftPawAnimObj.current.y });
-      },
-    });
+    animatePawTo(
+      "left",
+      leftTargetX,
+      leftTargetY,
+      isTyping && !holdingMouse ? 105 : 190,
+      isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad"
+    );
 
-    animate(rightPawAnimObj.current, {
-      x: rightTargetX,
-      y: rightTargetY,
-      duration: isTyping ? 105 : 190,
-      ease: isTyping ? "outBack(1.35)" : "outQuad",
-      onUpdate: () => {
-        setRightPawPos({ x: rightPawAnimObj.current.x, y: rightPawAnimObj.current.y });
-      },
-    });
+    animatePawTo(
+      "right",
+      rightTargetX,
+      rightTargetY,
+      isTyping ? 105 : 190,
+      isTyping ? "outBack(1.35)" : "outQuad"
+    );
   }, [normMouse.x, normMouse.y, activeMouseBtn, isTyping, isMouseActive, lastKeyCode, keyTick, idleState, isSleeping]);
 
   // 4. Orejas cada 15s
