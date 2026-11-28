@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "preact/hooks";
 import { listen, emit } from "@tauri-apps/api/event";
 import { CatDeskScene } from "./components/CatDeskScene";
@@ -9,7 +10,6 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 const STORAGE_KEY = "bongo-cat-settings-v1";
 const IS_DEV = import.meta.env.DEV;
 
-// Ajusta estas medidas base a las que tengas definidas en src-tauri/tauri.conf.json:
 const BASE_WINDOW_WIDTH = 380;
 const BASE_WINDOW_HEIGHT = 300;
 
@@ -26,13 +26,15 @@ function loadInitialSettings(): AppSettings {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
   } catch {
-    // Fallback por defecto
+    // Fallback por defecto.
   }
+
   return DEFAULT_SETTINGS;
 }
 
 export function App() {
   const input = useGlobalInput();
+
   const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -55,47 +57,70 @@ export function App() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
-      // Ignorar errores de almacenamiento
+      // Ignorar errores de almacenamiento.
     }
+
     emit("settings-updated", next).catch(() => { });
   };
 
   const updateSettings = (next: AppSettings) => {
     const clampedScale = Math.min(1.5, Math.max(0.65, Number(next.avatarScale) || 1));
     const normalized: AppSettings = { ...next, avatarScale: clampedScale };
+
     setSettings(normalized);
     persistSettings(normalized);
   };
 
   useEffect(() => {
-    const unlistenPromise = listen<Partial<AppSettings>>("tray-update-settings", (event) => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    listen<Partial<AppSettings>>("tray-update-settings", (event) => {
       setSettings((prev) => {
         const merged: AppSettings = {
           ...prev,
           ...event.payload,
           avatarScale: Math.min(
             1.5,
-            Math.max(0.65, Number(event.payload.avatarScale ?? prev.avatarScale) || 1)
+            Math.max(
+              0.65,
+              Number(event.payload.avatarScale ?? prev.avatarScale) || 1
+            )
           ),
         };
+
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
         } catch {
-          // Ignorar
+          // Ignorar errores de almacenamiento.
         }
+
         return merged;
       });
-    });
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch((err) => {
+        console.error("Error registrando listener de configuración:", err);
+      });
 
     return () => {
-      unlistenPromise.then((fn) => fn());
+      disposed = true;
+      unlisten?.();
     };
   }, []);
 
   const handleStartDragging = (e: MouseEvent) => {
     const target = e.target as HTMLElement | null;
+
     if (!target || target.closest("button, input, label")) return;
     if (!target.closest('[data-cat-interactive="true"]')) return;
+
     getCurrentWindow().startDragging().catch(() => { });
   };
 
@@ -125,14 +150,16 @@ export function App() {
       )}
 
       <CatDeskScene
-        normMouse={input.normMouse}
+        normMouseRef={input.normMouseRef}
         lastKeyCode={input.lastKeyCode}
         keyTick={input.keyTick}
         isTyping={input.isTyping}
         activeMouseBtn={input.activeMouseBtn}
         mouseClickTick={input.mouseClickTick}
-        lastActivityTs={input.lastActivityTs}
-        lastMouseTs={input.lastMouseTs}
+        lastActivityTsRef={input.lastActivityTsRef}
+        lastMouseTsRef={input.lastMouseTsRef}
+        subscribeMouse={input.subscribeMouse}
+        subscribeActivity={input.subscribeActivity}
         settings={settings}
       />
     </main>

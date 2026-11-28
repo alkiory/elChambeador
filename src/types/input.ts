@@ -1,3 +1,4 @@
+
 export interface KeyPayload {
   code: string;
   pressed: boolean;
@@ -9,10 +10,22 @@ export interface MousePayload {
   y: number;
   screenW: number;
   screenH: number;
-  button?: string;
+  button?: string | null;
 }
 
-export type CatCoat = "siamese" | "white" | "black" | "orange" | "gray" | "calico";
+export interface MousePosition {
+  x: number;
+  y: number;
+}
+
+export type CatCoat =
+  | "siamese"
+  | "white"
+  | "black"
+  | "orange"
+  | "gray"
+  | "calico";
+
 export type KeyboardSkin = "dark" | "light";
 
 export interface AppSettings {

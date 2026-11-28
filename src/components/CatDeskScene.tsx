@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { animate } from "animejs";
-import { AppSettings, CatCoat } from "../types/input";
+import type { AppSettings, CatCoat, MousePosition } from "../types/input";
+import type { InputActivity } from "../hooks/useGlobalInput";
 import { deskAudio } from "../utils/deskAudio";
 
 interface Props {
-  normMouse: { x: number; y: number };
+  normMouseRef: { current: MousePosition };
   lastKeyCode: string | null;
   keyTick: number;
   isTyping: boolean;
   activeMouseBtn: string | null;
   mouseClickTick: number;
-  lastActivityTs: number;
-  lastMouseTs: number;
+  lastActivityTsRef: { current: number };
+  lastMouseTsRef: { current: number };
+  subscribeMouse: (
+    listener: (position: MousePosition) => void
+  ) => () => void;
+  subscribeActivity: (
+    listener: (activity: InputActivity) => void
+  ) => () => void;
   settings: AppSettings;
 }
 
@@ -261,16 +268,32 @@ const SLEEP_TIMEOUT_MS = 60_000;
 const MOUSE_RELEASE_MS = 1_500;
 
 export function CatDeskScene({
-  normMouse,
+  normMouseRef,
   lastKeyCode,
   keyTick,
   isTyping,
   activeMouseBtn,
   mouseClickTick,
-  lastActivityTs,
-  lastMouseTs,
+  lastActivityTsRef,
+  lastMouseTsRef,
+  subscribeMouse,
+  subscribeActivity,
   settings,
 }: Props) {
+  const [normMouse, setNormMouse] = useState<MousePosition>(
+    () => ({ ...normMouseRef.current })
+  );
+
+  const [lastActivityTs, setLastActivityTs] = useState(
+    lastActivityTsRef.current
+  );
+
+  const [lastMouseTs, setLastMouseTs] = useState(
+    lastMouseTsRef.current
+  );
+
+  const mouseFrameRef = useRef<number | null>(null);
+  const pendingMouseRef = useRef<MousePosition | null>(null);
   const c = COAT_PALETTES[settings.catCoat];
   const isDarkKb = settings.skin === "dark";
   const avatarScale = Math.min(1.5, Math.max(0.65, settings.avatarScale || 1));
@@ -341,6 +364,53 @@ export function CatDeskScene({
     groomTimersRef.current.forEach((id) => window.clearTimeout(id));
     groomTimersRef.current = [];
   };
+
+  // Suscripciones a entrada global sin provocar renders de App.
+  // Los movimientos se agrupan como máximo una vez por frame.
+  useEffect(() => {
+    const unsubscribeMouse = subscribeMouse((position) => {
+      pendingMouseRef.current = position;
+
+      if (mouseFrameRef.current !== null) return;
+
+      mouseFrameRef.current = window.requestAnimationFrame(() => {
+        mouseFrameRef.current = null;
+
+        const nextPosition = pendingMouseRef.current;
+        pendingMouseRef.current = null;
+
+        if (nextPosition) {
+          setNormMouse(nextPosition);
+          setLastMouseTs(lastMouseTsRef.current);
+          setLastActivityTs(lastActivityTsRef.current);
+        }
+      });
+    });
+
+    const unsubscribeActivity = subscribeActivity((activity) => {
+      if (activity.type === "mouse" && activity.kind === "move") {
+        return;
+      }
+
+      setLastActivityTs(activity.timestamp);
+
+      if (activity.type === "mouse") {
+        setLastMouseTs(activity.timestamp);
+      }
+    });
+
+    return () => {
+      unsubscribeMouse();
+      unsubscribeActivity();
+
+      if (mouseFrameRef.current !== null) {
+        window.cancelAnimationFrame(mouseFrameRef.current);
+        mouseFrameRef.current = null;
+      }
+
+      pendingMouseRef.current = null;
+    };
+  }, [subscribeMouse, subscribeActivity]);
 
   useEffect(() => {
     deskAudio.enabled = Boolean(settings.keySounds);
@@ -544,8 +614,34 @@ export function CatDeskScene({
 
     if (idleState === "lookAround" || idleState === "curiousTilt") return;
 
-    const dx = normMouse.x - 0.5;
-    const dy = normMouse.y - 0.5;
+    const catRect = upperBodyPivotRef.current?.getBoundingClientRect();
+
+    const screenWidth = window.screen.width || 1;
+    const screenHeight = window.screen.height || 1;
+
+    // Posición global de la ventana en coordenadas CSS.
+    const windowX = window.screenX;
+    const windowY = window.screenY;
+
+    // Centro del gato convertido a coordenadas globales.
+    const catCenterX = catRect
+      ? (windowX + catRect.left + catRect.width / 2) / screenWidth
+      : 0.5;
+
+    const catCenterY = catRect
+      ? (windowY + catRect.top + catRect.height / 2) / screenHeight
+      : 0.5;
+
+    const dx = Math.max(
+      -0.5,
+      Math.min(0.5, normMouse.x - catCenterX)
+    );
+
+    const dy = Math.max(
+      -0.5,
+      Math.min(0.5, normMouse.y - catCenterY)
+    );
+
     const radialDist = Math.min(1, Math.hypot(dx, dy) / 0.7071);
     const nearFactor = 1 - radialDist;
 
@@ -769,7 +865,7 @@ export function CatDeskScene({
     const scheduleNextRandomIdle = () => {
       const randomDelay = 3200 + Math.floor(Math.random() * 3300); // 3.2s a 6.5s
       loopTimer = window.setTimeout(() => {
-        const elapsed = Date.now() - lastActivityTs;
+        const elapsed = Date.now() - lastActivityTsRef.current;
         if (
           elapsed >= 3000 &&
           elapsed < SLEEP_TIMEOUT_MS &&
@@ -911,7 +1007,7 @@ export function CatDeskScene({
       if (resetTimer) window.clearTimeout(resetTimer);
       clearGroomTimers();
     };
-  }, [lastActivityTs, isSleeping]);
+  }, [isSleeping]);
 
   const handleHeadMouseMove = (e: MouseEvent) => {
     if (lastPetX.current !== null) {

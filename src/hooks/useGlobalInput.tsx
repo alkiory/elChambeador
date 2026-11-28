@@ -1,101 +1,254 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "preact/hooks";
 import { listen } from "@tauri-apps/api/event";
+import type {
+  KeyPayload,
+  MousePayload,
+  MousePosition,
+} from "../types/input";
+
+export type InputActivity =
+  | {
+    type: "key";
+    code: string;
+    timestamp: number;
+  }
+  | {
+    type: "mouse";
+    kind: "move" | "down" | "up";
+    position: MousePosition;
+    button?: string | null;
+    timestamp: number;
+  };
 
 export interface GlobalInputState {
-  normMouse: { x: number; y: number };
+  normMouseRef: { current: MousePosition };
   lastKeyCode: string | null;
   keyTick: number;
   isTyping: boolean;
   activeMouseBtn: string | null;
   mouseClickTick: number;
-  lastActivityTs: number;
-  lastMouseTs: number;
-}
+  lastActivityTsRef: { current: number };
+  lastMouseTsRef: { current: number };
 
-interface KeyPayload {
-  code: string;
-  pressed: boolean;
-}
+  subscribeMouse: (
+    listener: (position: MousePosition) => void
+  ) => () => void;
 
-interface MousePayload {
-  kind: "move" | "down" | "up";
-  x: number;
-  y: number;
-  screenW: number;
-  screenH: number;
-  button: string | null;
+  subscribeActivity: (
+    listener: (activity: InputActivity) => void
+  ) => () => void;
 }
 
 export function useGlobalInput(): GlobalInputState {
-  const [normMouse, setNormMouse] = useState({ x: 0.5, y: 0.5 });
+  const normMouseRef = useRef<MousePosition>({
+    x: 0.5,
+    y: 0.5,
+  });
+
+  const lastActivityTsRef = useRef(Date.now());
+  const lastMouseTsRef = useRef(Date.now());
+
+  const mouseListenersRef = useRef(
+    new Set<(position: MousePosition) => void>()
+  );
+
+  const activityListenersRef = useRef(
+    new Set<(activity: InputActivity) => void>()
+  );
+
   const [lastKeyCode, setLastKeyCode] = useState<string | null>(null);
   const [keyTick, setKeyTick] = useState(0);
   const [isTyping, setIsTyping] = useState(false);
   const [activeMouseBtn, setActiveMouseBtn] = useState<string | null>(null);
   const [mouseClickTick, setMouseClickTick] = useState(0);
-  const [lastActivityTs, setLastActivityTs] = useState(() => Date.now());
-  const [lastMouseTs, setLastMouseTs] = useState(() => Date.now());
 
   const typingTimerRef = useRef<number | null>(null);
 
+  const subscribeMouse = useCallback(
+    (listener: (position: MousePosition) => void) => {
+      mouseListenersRef.current.add(listener);
+
+      return () => {
+        mouseListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
+
+  const subscribeActivity = useCallback(
+    (listener: (activity: InputActivity) => void) => {
+      activityListenersRef.current.add(listener);
+
+      return () => {
+        activityListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
+
   useEffect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    const registerListener = (promise: Promise<() => void>) => {
+      promise
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlisteners.push(unlisten);
+          }
+        })
+        .catch((error) => {
+          console.error(
+            "Error registrando listener de entrada:",
+            error
+          );
+        });
+    };
+
+    const notifyActivity = (activity: InputActivity) => {
+      activityListenersRef.current.forEach((listener) => {
+        listener(activity);
+      });
+    };
+
     const triggerTyping = (code: string) => {
       const now = Date.now();
-      setLastKeyCode(code);
-      setKeyTick((t) => t + 1);
-      setIsTyping(true);
-      setLastActivityTs(now);
 
-      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+      lastActivityTsRef.current = now;
+
+      setLastKeyCode(code);
+      setKeyTick((tick) => tick + 1);
+      setIsTyping(true);
+
+      notifyActivity({
+        type: "key",
+        code,
+        timestamp: now,
+      });
+
+      if (typingTimerRef.current !== null) {
+        window.clearTimeout(typingTimerRef.current);
+      }
+
       typingTimerRef.current = window.setTimeout(() => {
+        typingTimerRef.current = null;
         setIsTyping(false);
       }, 280);
     };
 
-    const unlisteners: (() => void)[] = [];
+    registerListener(
+      listen<KeyPayload>("input-key", (event) => {
+        if (event.payload.pressed) {
+          triggerTyping(event.payload.code);
+        }
+      })
+    );
 
-    listen<KeyPayload>("input-key", (event) => {
-      if (event.payload.pressed) {
-        triggerTyping(event.payload.code);
-      }
-    }).then((fn) => unlisteners.push(fn));
+    registerListener(
+      listen<MousePayload>("input-mouse", (event) => {
+        const {
+          kind,
+          x,
+          y,
+          screenW,
+          screenH,
+          button,
+        } = event.payload;
 
-    listen<MousePayload>("input-mouse", (event) => {
-      const { kind, x, y, screenW, screenH, button } = event.payload;
-      const now = Date.now();
+        const now = Date.now();
 
-      if (kind === "move") {
-        const nx = Math.min(1, Math.max(0, x / (screenW || window.screen.width || 1920)));
-        const ny = Math.min(1, Math.max(0, y / (screenH || window.screen.height || 1080)));
-        setNormMouse({ x: nx, y: ny });
-        setLastMouseTs(now);
-        setLastActivityTs(now);
-      } else if (kind === "down") {
-        setLastMouseTs(now);
-        setLastActivityTs(now);
-        setActiveMouseBtn(button);
-        setMouseClickTick((t) => t + 1);
-      } else if (kind === "up") {
-        setActiveMouseBtn(null);
-        setLastMouseTs(now);
-        setLastActivityTs(now);
-      }
-    }).then((fn) => unlisteners.push(fn));
+        lastMouseTsRef.current = now;
+        lastActivityTsRef.current = now;
+
+        if (kind === "move") {
+          const nx = Math.min(
+            1,
+            Math.max(
+              0,
+              x / (screenW || window.screen.width || 1920)
+            )
+          );
+
+          const ny = Math.min(
+            1,
+            Math.max(
+              0,
+              y / (screenH || window.screen.height || 1080)
+            )
+          );
+
+          const position = { x: nx, y: ny };
+
+          normMouseRef.current = position;
+
+          mouseListenersRef.current.forEach((listener) => {
+            listener(position);
+          });
+
+          notifyActivity({
+            type: "mouse",
+            kind,
+            position,
+            timestamp: now,
+          });
+        } else if (kind === "down") {
+          setActiveMouseBtn(button ?? null);
+          setMouseClickTick((tick) => tick + 1);
+
+          notifyActivity({
+            type: "mouse",
+            kind,
+            position: normMouseRef.current,
+            button,
+            timestamp: now,
+          });
+        } else if (kind === "up") {
+          setActiveMouseBtn(null);
+
+          notifyActivity({
+            type: "mouse",
+            kind,
+            position: normMouseRef.current,
+            button,
+            timestamp: now,
+          });
+        }
+      })
+    );
 
     return () => {
-      unlisteners.forEach((fn) => fn());
-      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+      disposed = true;
+
+      unlisteners.forEach((unlisten) => unlisten());
+
+      if (typingTimerRef.current !== null) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+
+      mouseListenersRef.current.clear();
+      activityListenersRef.current.clear();
     };
   }, []);
 
   return {
-    normMouse,
+    normMouseRef,
     lastKeyCode,
     keyTick,
     isTyping,
     activeMouseBtn,
     mouseClickTick,
-    lastActivityTs,
-    lastMouseTs,
+    lastActivityTsRef,
+    lastMouseTsRef,
+    subscribeMouse,
+    subscribeActivity,
   };
 }
