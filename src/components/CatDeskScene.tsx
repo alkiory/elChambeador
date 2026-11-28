@@ -380,6 +380,10 @@ export function CatDeskScene({
   const isTypingRef = useRef(isTyping);
   isTypingRef.current = isTyping;
   const idleBagRef = useRef<Exclude<IdleState, "active">[]>([]);
+  const leftIrisRef = useRef<SVGGElement | null>(null);
+  const rightIrisRef = useRef<SVGGElement | null>(null);
+  const leftPupilRef = useRef<SVGGElement | null>(null);
+  const rightPupilRef = useRef<SVGGElement | null>(null);
 
   const clearGroomTimers = () => {
     groomTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -436,6 +440,36 @@ export function CatDeskScene({
         });
       },
     });
+  };
+
+  const applyGazeToSvg = () => {
+    const g = gazeAnimObj.current;
+
+    headRef.current?.setAttribute(
+      "transform",
+      `translate(${g.headX.toFixed(2)}, ${g.headY.toFixed(2)}) rotate(${g.headRot.toFixed(2)} -14 -44)`
+    );
+
+    faceRef.current?.setAttribute(
+      "transform",
+      `translate(${(g.headX * 0.55).toFixed(2)}, ${(g.headY * 0.55).toFixed(2)})`
+    );
+
+    const irisTransform =
+      `translate(${g.irisX.toFixed(2)}, ${g.irisY.toFixed(2)})`;
+
+    leftIrisRef.current?.setAttribute("transform", irisTransform);
+    rightIrisRef.current?.setAttribute("transform", irisTransform);
+
+    leftPupilRef.current?.setAttribute(
+      "transform",
+      `translate(${g.leftPupilX.toFixed(2)}, ${g.pupilY.toFixed(2)}) scale(${g.pupilScale.toFixed(3)})`
+    );
+
+    rightPupilRef.current?.setAttribute(
+      "transform",
+      `translate(${g.rightPupilX.toFixed(2)}, ${g.pupilY.toFixed(2)}) scale(${g.pupilScale.toFixed(3)})`
+    );
   };
 
   // Suscripciones a entrada global sin provocar renders de App.
@@ -629,9 +663,7 @@ export function CatDeskScene({
       pupilScale: { duration: 150, ease: "outQuad" },
     });
 
-    animatable.animations.headRot.onRender = () => {
-      setGazeOffset({ ...gazeAnimObj.current });
-    };
+    animatable.animations.headRot.onRender = applyGazeToSvg;
 
     gazeAnimatableRef.current = animatable;
 
@@ -1661,10 +1693,14 @@ export function CatDeskScene({
                 ) : (
                   <>
                     <g transform="translate(-31, -54) rotate(-5)">
-                      <g transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}>
+                      <g
+                        ref={leftIrisRef}
+                        transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}
+                      >
                         <ellipse cx="0" cy="0" rx="11.5" ry="9" fill={c.eyeIris} />
                       </g>
                       <g
+                        ref={leftPupilRef}
                         transform={`translate(${gazeOffset.leftPupilX.toFixed(2)}, ${gazeOffset.pupilY.toFixed(2)}) scale(${gazeOffset.pupilScale.toFixed(3)})`}
                       >
                         <ellipse cx="0" cy="0" rx="4" ry="6.8" fill="#09090b" />
@@ -1673,10 +1709,13 @@ export function CatDeskScene({
                     </g>
 
                     <g transform="translate(6, -57) rotate(5)">
-                      <g transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}>
+                      <g
+                        ref={rightIrisRef}
+                        transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}>
                         <ellipse cx="0" cy="0" rx="11.5" ry="9" fill={c.eyeIris} />
                       </g>
                       <g
+                        ref={rightPupilRef}
                         transform={`translate(${gazeOffset.rightPupilX.toFixed(2)}, ${gazeOffset.pupilY.toFixed(2)}) scale(${gazeOffset.pupilScale.toFixed(3)})`}
                       >
                         <ellipse cx="0" cy="0" rx="4" ry="6.8" fill="#09090b" />
