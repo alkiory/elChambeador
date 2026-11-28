@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+
+# El deploy sirve el repo entero: solo la landing ("/") debe indexarse.
+Disallow: /landing/
+Disallow: /src/
+Disallow: /src-tauri/
+Disallow: /public/
+Disallow: /node_modules/
