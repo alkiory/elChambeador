@@ -1327,11 +1327,17 @@ export function CatDeskScene({
                 stroke="#18181b"
                 stroke-width="2.2"
               />
-              {activeMouseBtn === "Left" && (
-                <path d="M 14 -2 C 14 -14, 2 -20, 0 -20 L 0 -2 Z" fill="#22d3ee" />
-              )}
               {activeMouseBtn === "Right" && (
-                <path d="M -14 -2 C -14 -14, -2 -20, 0 -20 L 0 -2 Z" fill="#22d3ee" />
+                <path
+                  d="M 14 -2 C 14 -14, 2 -20, 0 -20 L 0 -2 Z"
+                  fill="#22d3ee"
+                />
+              )}
+              {activeMouseBtn === "Left" && (
+                <path
+                  d="M -14 -2 C -14 -14, -2 -20, 0 -20 L 0 -2 Z"
+                  fill="#22d3ee"
+                />
               )}
               <rect x="-1.8" y="-13" width="3.6" height="7" rx="1.8" fill="#f59e0b" />
               <line x1="0" y1="-20" x2="0" y2="-2" stroke="#18181b" stroke-width="1.5" />
@@ -1432,10 +1438,26 @@ export function CatDeskScene({
             {/* Tecla iluminada al ser pulsada (barra espaciadora completa cuando es Space) */}
             {activeStrike && (
               <rect
-                x={isSpacePressed ? -38 : activeStrike.x - 15}
-                y={isSpacePressed ? -20.5 : activeStrike.y - 118.5}
-                width={isSpacePressed ? 92 : 15}
-                height={isSpacePressed ? 7.5 : 8}
+                x={
+                  isSpacePressed
+                    ? -38
+                    : lastKeyCode === "Enter"
+                      ? 77
+                      : activeStrike.x - 6.5
+                }
+                y={
+                  isSpacePressed
+                    ? -20.5
+                    : activeStrike.y - 118.5
+                }
+                width={
+                  isSpacePressed
+                    ? 92
+                    : lastKeyCode === "Enter"
+                      ? 22
+                      : 13
+                }
+                height={7.5}
                 rx="2"
                 fill="#f3d5a5"
                 opacity="0.95"
