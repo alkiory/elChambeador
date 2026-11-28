@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { animate } from "animejs";
-import { AppSettings, CatCoat } from "../types/input";
+import { animate, createAnimatable } from "animejs";
+import type { AppSettings, CatCoat, MousePosition } from "../types/input";
+import type { InputActivity } from "../hooks/useGlobalInput";
 import { deskAudio } from "../utils/deskAudio";
 
 interface Props {
-  normMouse: { x: number; y: number };
+  normMouseRef: { current: MousePosition };
   lastKeyCode: string | null;
   keyTick: number;
   isTyping: boolean;
   activeMouseBtn: string | null;
   mouseClickTick: number;
-  lastActivityTs: number;
-  lastMouseTs: number;
+  lastActivityTsRef: { current: number };
+  lastMouseTsRef: { current: number };
+  subscribeMouse: (
+    listener: (position: MousePosition) => void
+  ) => () => void;
+  subscribeActivity: (
+    listener: (activity: InputActivity) => void
+  ) => () => void;
   settings: AppSettings;
 }
 
@@ -260,17 +267,47 @@ const SPECIAL_REACT_KEYS = new Set(["Escape", "Enter", "Backspace", "Space"]);
 const SLEEP_TIMEOUT_MS = 60_000;
 const MOUSE_RELEASE_MS = 1_500;
 
+// Pose de mirada con la que se pinta el SVG antes de que el seguimiento escriba
+// sus transformaciones. No necesita estado: nadie la modifica por render.
+const INITIAL_GAZE = {
+  headRot: 0,
+  headX: 0,
+  headY: 0,
+  irisX: 0,
+  irisY: 0,
+  leftPupilX: 0,
+  rightPupilX: 0,
+  pupilY: 0,
+  pupilScale: 1,
+};
+
 export function CatDeskScene({
-  normMouse,
+  normMouseRef,
   lastKeyCode,
   keyTick,
   isTyping,
   activeMouseBtn,
   mouseClickTick,
-  lastActivityTs,
-  lastMouseTs,
+  lastActivityTsRef,
+  lastMouseTsRef,
+  subscribeMouse,
+  subscribeActivity,
   settings,
 }: Props) {
+  const [normMouse, setNormMouse] = useState<MousePosition>(
+    () => ({ ...normMouseRef.current })
+  );
+
+  const [lastActivityTs, setLastActivityTs] = useState(
+    lastActivityTsRef.current
+  );
+
+  const [lastMouseTs, setLastMouseTs] = useState(
+    lastMouseTsRef.current
+  );
+
+  const mouseFrameRef = useRef<number | null>(null);
+  const pendingMouseRef = useRef<MousePosition | null>(null);
   const c = COAT_PALETTES[settings.catCoat];
   const isDarkKb = settings.skin === "dark";
   const avatarScale = Math.min(1.5, Math.max(0.65, settings.avatarScale || 1));
@@ -283,20 +320,31 @@ export function CatDeskScene({
   const rightEarRef = useRef<SVGGElement | null>(null);
   const tailRef = useRef<SVGGElement | null>(null);
   const mouseDeviceRef = useRef<SVGGElement | null>(null);
+  const gazeAnimatableRef = useRef<
+    ReturnType<typeof createAnimatable> | null
+  >(null);
+  const lastLeftPawTargetRef = useRef<{
+    x: number;
+    y: number;
+    duration: number;
+    ease: string;
+  } | null>(null);
+
+  const lastRightPawTargetRef = useRef<{
+    x: number;
+    y: number;
+    duration: number;
+    ease: string;
+  } | null>(null);
+
+  const lastMouseTargetRef = useRef<{
+    x: number;
+    y: number;
+  } | null>(null);
 
   const [leftPawPos, setLeftPawPos] = useState<{ x: number; y: number }>({ x: -44, y: 92 });
   const [rightPawPos, setRightPawPos] = useState<{ x: number; y: number }>({ x: 28, y: 92 });
-  const [gazeOffset, setGazeOffset] = useState({
-    headRot: 0,
-    headX: 0,
-    headY: 0,
-    irisX: 0,
-    irisY: 0,
-    leftPupilX: 0,
-    rightPupilX: 0,
-    pupilY: 0,
-    pupilScale: 1,
-  });
+  const gazeOffset = INITIAL_GAZE;
 
   const [idleState, setIdleState] = useState<IdleState>("active");
   const [groomPhase, setGroomPhase] = useState<"none" | "bow" | "lick" | "return">("none");
@@ -330,17 +378,151 @@ export function CatDeskScene({
   const lastRandomIdleRef = useRef<Exclude<IdleState, "active"> | null>(null);
   const hasMovedMouseOnce = useRef(false);
   const groomTimersRef = useRef<number[]>([]);
+  const groomMouseTsRef = useRef(0);
   const isInitialMountRef = useRef(true);
   const idleStateRef = useRef<IdleState>("active");
   idleStateRef.current = idleState;
   const isTypingRef = useRef(isTyping);
   isTypingRef.current = isTyping;
   const idleBagRef = useRef<Exclude<IdleState, "active">[]>([]);
+  const leftIrisRef = useRef<SVGGElement | null>(null);
+  const rightIrisRef = useRef<SVGGElement | null>(null);
+  const leftPupilRef = useRef<SVGGElement | null>(null);
+  const rightPupilRef = useRef<SVGGElement | null>(null);
 
   const clearGroomTimers = () => {
     groomTimersRef.current.forEach((id) => window.clearTimeout(id));
     groomTimersRef.current = [];
   };
+
+  const animatePawTo = (
+    paw: "left" | "right",
+    x: number,
+    y: number,
+    duration: number,
+    ease: string,
+    force = false
+  ) => {
+    const targetRef =
+      paw === "left"
+        ? lastLeftPawTargetRef
+        : lastRightPawTargetRef;
+
+    const previous = targetRef.current;
+
+    if (
+      !force &&
+      previous &&
+      Math.abs(previous.x - x) < 0.25 &&
+      Math.abs(previous.y - y) < 0.25 &&
+      previous.duration === duration &&
+      previous.ease === ease
+    ) {
+      return;
+    }
+
+    targetRef.current = { x, y, duration, ease };
+
+    const animObj =
+      paw === "left"
+        ? leftPawAnimObj.current
+        : rightPawAnimObj.current;
+
+    const setPosition =
+      paw === "left"
+        ? setLeftPawPos
+        : setRightPawPos;
+
+    animate(animObj, {
+      x,
+      y,
+      duration,
+      ease,
+      onUpdate: () => {
+        setPosition({
+          x: animObj.x,
+          y: animObj.y,
+        });
+      },
+    });
+  };
+
+  const applyGazeToSvg = () => {
+    const g = gazeAnimObj.current;
+
+    headRef.current?.setAttribute(
+      "transform",
+      `translate(${g.headX.toFixed(2)}, ${g.headY.toFixed(2)}) rotate(${g.headRot.toFixed(2)} -14 -44)`
+    );
+
+    faceRef.current?.setAttribute(
+      "transform",
+      `translate(${(g.headX * 0.55).toFixed(2)}, ${(g.headY * 0.55).toFixed(2)})`
+    );
+
+    const irisTransform =
+      `translate(${g.irisX.toFixed(2)}, ${g.irisY.toFixed(2)})`;
+
+    leftIrisRef.current?.setAttribute("transform", irisTransform);
+    rightIrisRef.current?.setAttribute("transform", irisTransform);
+
+    leftPupilRef.current?.setAttribute(
+      "transform",
+      `translate(${g.leftPupilX.toFixed(2)}, ${g.pupilY.toFixed(2)}) scale(${g.pupilScale.toFixed(3)})`
+    );
+
+    rightPupilRef.current?.setAttribute(
+      "transform",
+      `translate(${g.rightPupilX.toFixed(2)}, ${g.pupilY.toFixed(2)}) scale(${g.pupilScale.toFixed(3)})`
+    );
+  };
+
+  // Suscripciones a entrada global sin provocar renders de App.
+  // Los movimientos se agrupan como máximo una vez por frame.
+  useEffect(() => {
+    const unsubscribeMouse = subscribeMouse((position) => {
+      pendingMouseRef.current = position;
+
+      if (mouseFrameRef.current !== null) return;
+
+      mouseFrameRef.current = window.requestAnimationFrame(() => {
+        mouseFrameRef.current = null;
+
+        const nextPosition = pendingMouseRef.current;
+        pendingMouseRef.current = null;
+
+        if (nextPosition) {
+          setNormMouse(nextPosition);
+          setLastMouseTs(lastMouseTsRef.current);
+          setLastActivityTs(lastActivityTsRef.current);
+        }
+      });
+    });
+
+    const unsubscribeActivity = subscribeActivity((activity) => {
+      if (activity.type === "mouse" && activity.kind === "move") {
+        return;
+      }
+
+      setLastActivityTs(activity.timestamp);
+
+      if (activity.type === "mouse") {
+        setLastMouseTs(activity.timestamp);
+      }
+    });
+
+    return () => {
+      unsubscribeMouse();
+      unsubscribeActivity();
+
+      if (mouseFrameRef.current !== null) {
+        window.cancelAnimationFrame(mouseFrameRef.current);
+        mouseFrameRef.current = null;
+      }
+
+      pendingMouseRef.current = null;
+    };
+  }, [subscribeMouse, subscribeActivity]);
 
   useEffect(() => {
     deskAudio.enabled = Boolean(settings.keySounds);
@@ -358,15 +540,25 @@ export function CatDeskScene({
     deskAudio.playMouseClick(activeMouseBtn === "Right");
   }, [mouseClickTick, activeMouseBtn, settings.keySounds, isSleeping]);
 
-  // Si el usuario escribe o mueve el ratón en mitad del acicalamiento, cancela limpio
+  // Si el usuario escribe, hace clic o mueve el ratón en mitad del acicalamiento,
+  // se cancela limpio: los temporizadores pendientes moverían la pata igualmente.
   useEffect(() => {
-    if ((isTyping || activeMouseBtn !== null) && idleState === "groom") {
-      clearGroomTimers();
-      setTongueOut(false);
-      setGroomPhase("none");
-      setIdleState("active");
-    }
-  }, [isTyping, activeMouseBtn, idleState]);
+    if (idleState !== "groom") return;
+
+    const interrupted =
+      isTyping ||
+      activeMouseBtn !== null ||
+      lastMouseTs > groomMouseTsRef.current;
+
+    if (!interrupted) return;
+
+    clearGroomTimers();
+    // El acicalado movió la pata sin actualizar su caché de reposo.
+    lastRightPawTargetRef.current = null;
+    setTongueOut(false);
+    setGroomPhase("none");
+    setIdleState("active");
+  }, [isTyping, activeMouseBtn, idleState, lastMouseTs]);
 
   // 0. Respiración suave del torso (se pausa durante estiramiento aleatorio)
   useEffect(() => {
@@ -472,6 +664,43 @@ export function CatDeskScene({
     return () => window.clearTimeout(timer);
   }, [keyTick, lastKeyCode]);
 
+  // 1. Seguimiento de mirada y pupilas al mover el ratón
+  // Se recrea al despertar: createAnimatable toma como origen los valores actuales
+  // del objeto de mirada, así que la cabeza parte de la pose de sueño en vez de
+  // saltar a los últimos valores rastreados antes de dormirse.
+  useEffect(() => {
+    if (isSleeping) {
+      gazeAnimatableRef.current = null;
+      return;
+    }
+
+    const animatable = createAnimatable(gazeAnimObj.current, {
+      headRot: { duration: 150, ease: "outQuad" },
+      headX: { duration: 150, ease: "outQuad" },
+      headY: { duration: 150, ease: "outQuad" },
+      irisX: { duration: 150, ease: "outQuad" },
+      irisY: { duration: 150, ease: "outQuad" },
+      leftPupilX: { duration: 150, ease: "outQuad" },
+      rightPupilX: { duration: 150, ease: "outQuad" },
+      pupilY: { duration: 150, ease: "outQuad" },
+      pupilScale: { duration: 150, ease: "outQuad" },
+    });
+
+    animatable.animations.headRot.onRender = applyGazeToSvg;
+
+    gazeAnimatableRef.current = animatable;
+
+    return () => {
+      if (gazeAnimatableRef.current === animatable) {
+        gazeAnimatableRef.current = null;
+      }
+
+      Object.values(animatable.animations).forEach((animation) => {
+        animation.pause();
+      });
+    };
+  }, [isSleeping]);
+
   // 2. Seguimiento continuo del puntero y postura de cabeza al acicalarse
   useEffect(() => {
     if (isSleeping) {
@@ -487,7 +716,7 @@ export function CatDeskScene({
         pupilScale: 1,
         duration: 850,
         ease: "inOutQuad",
-        onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+        onUpdate: applyGazeToSvg,
       });
       return;
     }
@@ -506,7 +735,7 @@ export function CatDeskScene({
           pupilScale: 1,
           duration: 360,
           ease: "outQuad",
-          onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+          onUpdate: applyGazeToSvg,
         });
       } else if (groomPhase === "lick") {
         animate(gazeAnimObj.current, {
@@ -521,7 +750,7 @@ export function CatDeskScene({
           pupilScale: 1,
           duration: 1150,
           ease: "inOutSine",
-          onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+          onUpdate: applyGazeToSvg,
         });
       } else if (groomPhase === "return") {
         animate(gazeAnimObj.current, {
@@ -536,7 +765,7 @@ export function CatDeskScene({
           pupilScale: 1,
           duration: 380,
           ease: "outBack(1.2)",
-          onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+          onUpdate: applyGazeToSvg,
         });
       }
       return;
@@ -544,73 +773,116 @@ export function CatDeskScene({
 
     if (idleState === "lookAround" || idleState === "curiousTilt") return;
 
-    const dx = normMouse.x - 0.5;
-    const dy = normMouse.y - 0.5;
+    const catRect = upperBodyPivotRef.current?.getBoundingClientRect();
+
+    // El listener nativo entrega píxeles físicos del escritorio completo y las
+    // dimensiones de la pantalla primaria. El centro del gato se lleva a ese mismo
+    // espacio (escala de ventana incluida) antes de restar, y el recorte se aplica
+    // al delta: si el gato vive en un monitor inferior, el puntero por debajo de
+    // él sigue produciendo un desplazamiento hacia abajo.
+    const pixelRatio = window.devicePixelRatio || 1;
+    const screenWidth = (window.screen.width || 1) * pixelRatio;
+    const screenHeight = (window.screen.height || 1) * pixelRatio;
+
+    const catCenterX = catRect
+      ? ((window.screenX + catRect.left + catRect.width / 2) * pixelRatio) /
+        screenWidth
+      : 0.5;
+
+    const catCenterY = catRect
+      ? ((window.screenY + catRect.top + catRect.height / 2) * pixelRatio) /
+        screenHeight
+      : 0.5;
+
+    const dx = Math.max(
+      -0.5,
+      Math.min(0.5, normMouse.x - catCenterX)
+    );
+
+    const dy = Math.max(
+      -0.5,
+      Math.min(0.5, normMouse.y - catCenterY)
+    );
+
     const radialDist = Math.min(1, Math.hypot(dx, dy) / 0.7071);
     const nearFactor = 1 - radialDist;
 
     const convergence = nearFactor * 1.45;
     const basePupilX = dx * 8.5;
 
-    animate(gazeAnimObj.current, {
-      headRot: dx * 15,
-      headX: dx * 9,
-      headY: dy * 6 + nearFactor * 2.2 - radialDist * 1.8,
-      irisX: dx * 3.2,
-      irisY: dy * 2.4,
-      leftPupilX: basePupilX + convergence,
-      rightPupilX: basePupilX - convergence,
-      pupilY: dy * 5.2,
-      pupilScale: 0.9 + nearFactor * 0.2,
-      duration: 150,
-      ease: "outQuad",
-      onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
-    });
+    const gaze = gazeAnimatableRef.current;
+
+    if (!gaze) return;
+
+    gaze.headRot(dx * 15);
+    gaze.headX(dx * 9);
+    gaze.headY(dy * 6 + nearFactor * 2.2 - radialDist * 1.8);
+    gaze.irisX(dx * 3.2);
+    gaze.irisY(dy * 2.4);
+    gaze.leftPupilX(basePupilX + convergence);
+    gaze.rightPupilX(basePupilX - convergence);
+    gaze.pupilY(dy * 5.2);
+    gaze.pupilScale(0.9 + nearFactor * 0.2);
   }, [normMouse.x, normMouse.y, idleState, groomPhase, isSleeping]);
 
   // 3. Cinemática de patas y ratón
   useEffect(() => {
     if (isSleeping) {
       if (mouseDeviceRef.current) {
-        animate(mouseDeviceRef.current, {
-          translateX: 0,
-          translateY: 0,
-          duration: 180,
-          ease: "outQuad",
-        });
+        const lastTarget = lastMouseTargetRef.current;
+
+        if (
+          !lastTarget ||
+          lastTarget.x !== 0 ||
+          lastTarget.y !== 0
+        ) {
+          lastMouseTargetRef.current = { x: 0, y: 0 };
+
+          animate(mouseDeviceRef.current, {
+            translateX: 0,
+            translateY: 0,
+            duration: 180,
+            ease: "outQuad",
+          });
+        }
       }
-      animate(leftPawAnimObj.current, {
-        x: -44,
-        y: 92,
-        duration: 220,
-        ease: "outQuad",
-        onUpdate: () => {
-          setLeftPawPos({ x: leftPawAnimObj.current.x, y: leftPawAnimObj.current.y });
-        },
-      });
-      animate(rightPawAnimObj.current, {
-        x: 28,
-        y: 92,
-        duration: 220,
-        ease: "outQuad",
-        onUpdate: () => {
-          setRightPawPos({ x: rightPawAnimObj.current.x, y: rightPawAnimObj.current.y });
-        },
-      });
+      animatePawTo("left", -44, 92, 220, "outQuad");
+      animatePawTo("right", 28, 92, 220, "outQuad");
       return;
     }
 
     const holdingMouse = isMouseActive || activeMouseBtn !== null;
-    const mx = (normMouse.x - 0.5) * 12;
-    const my = (normMouse.y - 0.5) * 8 + (activeMouseBtn ? 2.5 : 0);
+
+    // Las coordenadas llegan sin recortar (el gato puede estar en otro monitor);
+    // el ratón ilustrado se mantiene dentro de la pantalla primaria.
+    const pointerX = Math.min(1, Math.max(0, normMouse.x));
+    const pointerY = Math.min(1, Math.max(0, normMouse.y));
+    const mx = (pointerX - 0.5) * 12;
+    const my = (pointerY - 0.5) * 8 + (activeMouseBtn ? 2.5 : 0);
 
     if (mouseDeviceRef.current) {
-      animate(mouseDeviceRef.current, {
-        translateX: holdingMouse ? mx : 0,
-        translateY: holdingMouse ? my : 0,
-        duration: 150,
-        ease: "outQuad",
-      });
+      const targetX = holdingMouse ? mx : 0;
+      const targetY = holdingMouse ? my : 0;
+      const lastTarget = lastMouseTargetRef.current;
+
+      const targetChanged =
+        !lastTarget ||
+        Math.abs(lastTarget.x - targetX) > 0.5 ||
+        Math.abs(lastTarget.y - targetY) > 0.5;
+
+      if (targetChanged) {
+        lastMouseTargetRef.current = {
+          x: targetX,
+          y: targetY,
+        };
+
+        animate(mouseDeviceRef.current, {
+          translateX: targetX,
+          translateY: targetY,
+          duration: 150,
+          ease: "outQuad",
+        });
+      }
     }
 
     if (idleState === "groom") return;
@@ -647,25 +919,50 @@ export function CatDeskScene({
       }
     }
 
-    animate(leftPawAnimObj.current, {
-      x: leftTargetX,
-      y: leftTargetY,
-      duration: isTyping && !holdingMouse ? 105 : 190,
-      ease: isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad",
-      onUpdate: () => {
-        setLeftPawPos({ x: leftPawAnimObj.current.x, y: leftPawAnimObj.current.y });
-      },
-    });
+    const leftLast = lastLeftPawTargetRef.current;
 
-    animate(rightPawAnimObj.current, {
-      x: rightTargetX,
-      y: rightTargetY,
-      duration: isTyping ? 105 : 190,
-      ease: isTyping ? "outBack(1.35)" : "outQuad",
-      onUpdate: () => {
-        setRightPawPos({ x: rightPawAnimObj.current.x, y: rightPawAnimObj.current.y });
-      },
-    });
+    const leftChanged =
+      !leftLast ||
+      Math.abs(leftLast.x - leftTargetX) > 0.5 ||
+      Math.abs(leftLast.y - leftTargetY) > 0.5 ||
+      leftLast.duration !== (isTyping && !holdingMouse ? 105 : 190) ||
+      leftLast.ease !== (isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad");
+
+    if (leftChanged) {
+      const duration = isTyping && !holdingMouse ? 105 : 190;
+      const ease = isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad";
+
+      lastLeftPawTargetRef.current = {
+        x: -44,
+        y: 92,
+        duration: 220,
+        ease: "outQuad",
+      };
+
+      animatePawTo("left", leftTargetX, leftTargetY, duration, ease);
+    }
+
+    const rightDuration = isTyping ? 105 : 190;
+    const rightEase = isTyping ? "outBack(1.35)" : "outQuad";
+    const rightLast = lastRightPawTargetRef.current;
+
+    const rightChanged =
+      !rightLast ||
+      Math.abs(rightLast.x - rightTargetX) > 0.5 ||
+      Math.abs(rightLast.y - rightTargetY) > 0.5 ||
+      rightLast.duration !== rightDuration ||
+      rightLast.ease !== rightEase;
+
+    if (rightChanged) {
+      lastRightPawTargetRef.current = {
+        x: 28,
+        y: 92,
+        duration: 220,
+        ease: "outQuad",
+      };
+
+      animatePawTo("right", rightTargetX, rightTargetY, rightDuration, rightEase);
+    }
   }, [normMouse.x, normMouse.y, activeMouseBtn, isTyping, isMouseActive, lastKeyCode, keyTick, idleState, isSleeping]);
 
   // 4. Orejas cada 15s
@@ -769,7 +1066,7 @@ export function CatDeskScene({
     const scheduleNextRandomIdle = () => {
       const randomDelay = 3200 + Math.floor(Math.random() * 3300); // 3.2s a 6.5s
       loopTimer = window.setTimeout(() => {
-        const elapsed = Date.now() - lastActivityTs;
+        const elapsed = Date.now() - lastActivityTsRef.current;
         if (
           elapsed >= 3000 &&
           elapsed < SLEEP_TIMEOUT_MS &&
@@ -787,7 +1084,7 @@ export function CatDeskScene({
               rightPupilX: [-5.5, 5.5, 0],
               duration: 2100,
               ease: "inOutSine",
-              onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+              onUpdate: applyGazeToSvg,
             });
             resetTimer = window.setTimeout(() => setIdleState("active"), 2200);
           } else if (chosen === "blink") {
@@ -829,7 +1126,7 @@ export function CatDeskScene({
               pupilScale: [1, 1.22, 1.22, 1],
               duration: 1700,
               ease: "inOutSine",
-              onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+              onUpdate: applyGazeToSvg,
             });
             resetTimer = window.setTimeout(() => setIdleState("active"), 1800);
           } else if (chosen === "tailFlick") {
@@ -843,6 +1140,10 @@ export function CatDeskScene({
             resetTimer = window.setTimeout(() => setIdleState("active"), 950);
           } else if (chosen === "groom") {
             clearGroomTimers();
+            // Desde aquí la pata derecha la mueve el acicalado: la caché de reposo
+            // queda inválida para que una cancelación pueda recolocarla.
+            lastRightPawTargetRef.current = null;
+            groomMouseTsRef.current = lastMouseTsRef.current;
             setGroomPhase("bow");
 
             const t1 = window.setTimeout(() => {
@@ -911,7 +1212,7 @@ export function CatDeskScene({
       if (resetTimer) window.clearTimeout(resetTimer);
       clearGroomTimers();
     };
-  }, [lastActivityTs, isSleeping]);
+  }, [isSleeping]);
 
   const handleHeadMouseMove = (e: MouseEvent) => {
     if (lastPetX.current !== null) {
@@ -1098,11 +1399,17 @@ export function CatDeskScene({
                 stroke="#18181b"
                 stroke-width="2.2"
               />
-              {activeMouseBtn === "Left" && (
-                <path d="M 14 -2 C 14 -14, 2 -20, 0 -20 L 0 -2 Z" fill="#22d3ee" />
-              )}
               {activeMouseBtn === "Right" && (
-                <path d="M -14 -2 C -14 -14, -2 -20, 0 -20 L 0 -2 Z" fill="#22d3ee" />
+                <path
+                  d="M 14 -2 C 14 -14, 2 -20, 0 -20 L 0 -2 Z"
+                  fill="#22d3ee"
+                />
+              )}
+              {activeMouseBtn === "Left" && (
+                <path
+                  d="M -14 -2 C -14 -14, -2 -20, 0 -20 L 0 -2 Z"
+                  fill="#22d3ee"
+                />
               )}
               <rect x="-1.8" y="-13" width="3.6" height="7" rx="1.8" fill="#f59e0b" />
               <line x1="0" y1="-20" x2="0" y2="-2" stroke="#18181b" stroke-width="1.5" />
@@ -1203,10 +1510,26 @@ export function CatDeskScene({
             {/* Tecla iluminada al ser pulsada (barra espaciadora completa cuando es Space) */}
             {activeStrike && (
               <rect
-                x={isSpacePressed ? -38 : activeStrike.x - 15}
-                y={isSpacePressed ? -20.5 : activeStrike.y - 118.5}
-                width={isSpacePressed ? 92 : 15}
-                height={isSpacePressed ? 7.5 : 8}
+                x={
+                  isSpacePressed
+                    ? -38
+                    : lastKeyCode === "Enter"
+                      ? 77
+                      : activeStrike.x - 8 - 6.5
+                }
+                y={
+                  isSpacePressed
+                    ? -20.5
+                    : activeStrike.y - 118.5
+                }
+                width={
+                  isSpacePressed
+                    ? 92
+                    : lastKeyCode === "Enter"
+                      ? 22
+                      : 13
+                }
+                height={7.5}
                 rx="2"
                 fill="#f3d5a5"
                 opacity="0.95"
@@ -1410,10 +1733,14 @@ export function CatDeskScene({
                 ) : (
                   <>
                     <g transform="translate(-31, -54) rotate(-5)">
-                      <g transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}>
+                      <g
+                        ref={leftIrisRef}
+                        transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}
+                      >
                         <ellipse cx="0" cy="0" rx="11.5" ry="9" fill={c.eyeIris} />
                       </g>
                       <g
+                        ref={leftPupilRef}
                         transform={`translate(${gazeOffset.leftPupilX.toFixed(2)}, ${gazeOffset.pupilY.toFixed(2)}) scale(${gazeOffset.pupilScale.toFixed(3)})`}
                       >
                         <ellipse cx="0" cy="0" rx="4" ry="6.8" fill="#09090b" />
@@ -1422,10 +1749,13 @@ export function CatDeskScene({
                     </g>
 
                     <g transform="translate(6, -57) rotate(5)">
-                      <g transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}>
+                      <g
+                        ref={rightIrisRef}
+                        transform={`translate(${gazeOffset.irisX.toFixed(2)}, ${gazeOffset.irisY.toFixed(2)})`}>
                         <ellipse cx="0" cy="0" rx="11.5" ry="9" fill={c.eyeIris} />
                       </g>
                       <g
+                        ref={rightPupilRef}
                         transform={`translate(${gazeOffset.rightPupilX.toFixed(2)}, ${gazeOffset.pupilY.toFixed(2)}) scale(${gazeOffset.pupilScale.toFixed(3)})`}
                       >
                         <ellipse cx="0" cy="0" rx="4" ry="6.8" fill="#09090b" />
