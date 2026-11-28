@@ -1,6 +1,6 @@
 [package]
 name = "elchambeador"
-version = "0.1.12"
+version = "0.1.13"
 description = "elChambeador Desktop Companion"
 authors = ["alkiory-dev"]
 edition = "2021"
