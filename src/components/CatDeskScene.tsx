@@ -688,7 +688,7 @@ export function CatDeskScene({
         pupilScale: 1,
         duration: 850,
         ease: "inOutQuad",
-        onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+        onUpdate: applyGazeToSvg,
       });
       return;
     }
@@ -707,7 +707,7 @@ export function CatDeskScene({
           pupilScale: 1,
           duration: 360,
           ease: "outQuad",
-          onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+          onUpdate: applyGazeToSvg,
         });
       } else if (groomPhase === "lick") {
         animate(gazeAnimObj.current, {
@@ -722,7 +722,7 @@ export function CatDeskScene({
           pupilScale: 1,
           duration: 1150,
           ease: "inOutSine",
-          onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+          onUpdate: applyGazeToSvg,
         });
       } else if (groomPhase === "return") {
         animate(gazeAnimObj.current, {
@@ -737,7 +737,7 @@ export function CatDeskScene({
           pupilScale: 1,
           duration: 380,
           ease: "outBack(1.2)",
-          onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+          onUpdate: applyGazeToSvg,
         });
       }
       return;
@@ -1048,7 +1048,7 @@ export function CatDeskScene({
               rightPupilX: [-5.5, 5.5, 0],
               duration: 2100,
               ease: "inOutSine",
-              onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+              onUpdate: applyGazeToSvg,
             });
             resetTimer = window.setTimeout(() => setIdleState("active"), 2200);
           } else if (chosen === "blink") {
@@ -1090,7 +1090,7 @@ export function CatDeskScene({
               pupilScale: [1, 1.22, 1.22, 1],
               duration: 1700,
               ease: "inOutSine",
-              onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
+              onUpdate: applyGazeToSvg,
             });
             resetTimer = window.setTimeout(() => setIdleState("active"), 1800);
           } else if (chosen === "tailFlick") {
