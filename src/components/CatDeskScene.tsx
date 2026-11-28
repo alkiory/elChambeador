@@ -851,21 +851,50 @@ export function CatDeskScene({
       }
     }
 
-    animatePawTo(
-      "left",
-      leftTargetX,
-      leftTargetY,
-      isTyping && !holdingMouse ? 105 : 190,
-      isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad"
-    );
+    const leftLast = lastLeftPawTargetRef.current;
 
-    animatePawTo(
-      "right",
-      rightTargetX,
-      rightTargetY,
-      isTyping ? 105 : 190,
-      isTyping ? "outBack(1.35)" : "outQuad"
-    );
+    const leftChanged =
+      !leftLast ||
+      Math.abs(leftLast.x - leftTargetX) > 0.5 ||
+      Math.abs(leftLast.y - leftTargetY) > 0.5 ||
+      leftLast.duration !== (isTyping && !holdingMouse ? 105 : 190) ||
+      leftLast.ease !== (isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad");
+
+    if (leftChanged) {
+      const duration = isTyping && !holdingMouse ? 105 : 190;
+      const ease = isTyping && !holdingMouse ? "outBack(1.35)" : "outQuad";
+
+      lastLeftPawTargetRef.current = {
+        x: -44,
+        y: 92,
+        duration: 220,
+        ease: "outQuad",
+      };
+
+      animatePawTo("left", leftTargetX, leftTargetY, duration, ease);
+    }
+
+    const rightDuration = isTyping ? 105 : 190;
+    const rightEase = isTyping ? "outBack(1.35)" : "outQuad";
+    const rightLast = lastRightPawTargetRef.current;
+
+    const rightChanged =
+      !rightLast ||
+      Math.abs(rightLast.x - rightTargetX) > 0.5 ||
+      Math.abs(rightLast.y - rightTargetY) > 0.5 ||
+      rightLast.duration !== rightDuration ||
+      rightLast.ease !== rightEase;
+
+    if (rightChanged) {
+      lastRightPawTargetRef.current = {
+        x: 28,
+        y: 92,
+        duration: 220,
+        ease: "outQuad",
+      };
+
+      animatePawTo("right", rightTargetX, rightTargetY, rightDuration, rightEase);
+    }
   }, [normMouse.x, normMouse.y, activeMouseBtn, isTyping, isMouseActive, lastKeyCode, keyTick, idleState, isSleeping]);
 
   // 4. Orejas cada 15s
