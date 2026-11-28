@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { animate } from "animejs";
+import { animate, createAnimatable } from "animejs";
 import type { AppSettings, CatCoat, MousePosition } from "../types/input";
 import type { InputActivity } from "../hooks/useGlobalInput";
 import { deskAudio } from "../utils/deskAudio";
@@ -306,6 +306,9 @@ export function CatDeskScene({
   const rightEarRef = useRef<SVGGElement | null>(null);
   const tailRef = useRef<SVGGElement | null>(null);
   const mouseDeviceRef = useRef<SVGGElement | null>(null);
+  const gazeAnimatableRef = useRef<
+    ReturnType<typeof createAnimatable> | null
+  >(null);
 
   const [leftPawPos, setLeftPawPos] = useState<{ x: number; y: number }>({ x: -44, y: 92 });
   const [rightPawPos, setRightPawPos] = useState<{ x: number; y: number }>({ x: 28, y: 92 });
@@ -542,6 +545,32 @@ export function CatDeskScene({
     return () => window.clearTimeout(timer);
   }, [keyTick, lastKeyCode]);
 
+  // 1. Seguimiento de mirada y pupilas al mover el ratón
+  useEffect(() => {
+    const animatable = createAnimatable(gazeAnimObj.current, {
+      headRot: { duration: 150, ease: "outQuad" },
+      headX: { duration: 150, ease: "outQuad" },
+      headY: { duration: 150, ease: "outQuad" },
+      irisX: { duration: 150, ease: "outQuad" },
+      irisY: { duration: 150, ease: "outQuad" },
+      leftPupilX: { duration: 150, ease: "outQuad" },
+      rightPupilX: { duration: 150, ease: "outQuad" },
+      pupilY: { duration: 150, ease: "outQuad" },
+      pupilScale: { duration: 150, ease: "outQuad" },
+    });
+
+    animatable.animations.headRot.onRender = () => {
+      setGazeOffset({ ...gazeAnimObj.current });
+    };
+
+    gazeAnimatableRef.current = animatable;
+
+    return () => {
+      animatable.revert();
+      gazeAnimatableRef.current = null;
+    };
+  }, []);
+
   // 2. Seguimiento continuo del puntero y postura de cabeza al acicalarse
   useEffect(() => {
     if (isSleeping) {
@@ -648,20 +677,19 @@ export function CatDeskScene({
     const convergence = nearFactor * 1.45;
     const basePupilX = dx * 8.5;
 
-    animate(gazeAnimObj.current, {
-      headRot: dx * 15,
-      headX: dx * 9,
-      headY: dy * 6 + nearFactor * 2.2 - radialDist * 1.8,
-      irisX: dx * 3.2,
-      irisY: dy * 2.4,
-      leftPupilX: basePupilX + convergence,
-      rightPupilX: basePupilX - convergence,
-      pupilY: dy * 5.2,
-      pupilScale: 0.9 + nearFactor * 0.2,
-      duration: 150,
-      ease: "outQuad",
-      onUpdate: () => setGazeOffset({ ...gazeAnimObj.current }),
-    });
+    const gaze = gazeAnimatableRef.current;
+
+    if (!gaze) return;
+
+    gaze.headRot(dx * 15);
+    gaze.headX(dx * 9);
+    gaze.headY(dy * 6 + nearFactor * 2.2 - radialDist * 1.8);
+    gaze.irisX(dx * 3.2);
+    gaze.irisY(dy * 2.4);
+    gaze.leftPupilX(basePupilX + convergence);
+    gaze.rightPupilX(basePupilX - convergence);
+    gaze.pupilY(dy * 5.2);
+    gaze.pupilScale(0.9 + nearFactor * 0.2);
   }, [normMouse.x, normMouse.y, idleState, groomPhase, isSleeping]);
 
   // 3. Cinemática de patas y ratón
